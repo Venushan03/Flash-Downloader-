@@ -1,0 +1,6 @@
+{
+  "name": "Venushan Downloader",
+  "description": "High-speed multi-segment media downloader, smart browser auto-detect, multi-format converter, and PIN-encrypted LAN/SMB Wi-Fi file sharing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

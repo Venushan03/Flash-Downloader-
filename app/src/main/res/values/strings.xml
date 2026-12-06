@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">Venushan Downloader</string>
+    <string name="creator_credit">Created by Venushan</string>
+    <string name="notif_channel_downloads">Active Downloads</string>
+    <string name="notif_channel_downloads_desc">Live progress, speed, and lock screen updates for downloads</string>
+    <string name="notif_channel_completed">Completed Downloads</string>
+    <string name="notif_channel_completed_desc">Notifications when a download finishes</string>
+    <string name="notif_channel_transfer">Wi-Fi &amp; SMB File Sharing</string>
+    <string name="notif_channel_transfer_desc">Live status for encrypted local Wi-Fi and SMB file transfers</string>
+    <string name="tab_downloads">Downloads</string>
+    <string name="tab_browser">Browser</string>
+    <string name="tab_files">Vault</string>
+    <string name="tab_share">Wi-Fi Share</string>
+    <string name="tab_settings">Settings</string>
+</resources>
