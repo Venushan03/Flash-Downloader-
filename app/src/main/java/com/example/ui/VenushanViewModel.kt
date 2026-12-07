@@ -4,6 +4,10 @@ import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebStorage
+import android.webkit.WebView
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -16,6 +20,7 @@ import com.example.data.model.MediaCategory
 import com.example.data.model.ProbedMediaInfo
 import com.example.data.model.TransferLogEntity
 import com.example.data.prefs.AppSettings
+import com.example.engine.NetworkSpeedTestState
 import com.example.engine.OvenBellSoundPlayer
 import com.example.network.LanDevice
 import com.example.network.PeerRemoteFile
@@ -31,6 +36,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 
 sealed class ProbeUiState {
     data object Idle : ProbeUiState()
@@ -48,6 +54,21 @@ data class PeerSessionState(
     val statusMessage: String = ""
 )
 
+data class BrowserTabItem(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String = "Google",
+    val url: String = DEFAULT_BROWSER_URL,
+    val progress: Int = 0,
+    val canGoBack: Boolean = false,
+    val canGoForward: Boolean = false,
+    val rendererCrashed: Boolean = false,
+    val generation: Int = 0
+) {
+    companion object {
+        const val DEFAULT_BROWSER_URL = "https://www.google.com"
+    }
+}
+
 class VenushanViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as VenushanApp
 
@@ -61,6 +82,7 @@ class VenushanViewModel(application: Application) : AndroidViewModel(application
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
 
     val totalActiveSpeed: StateFlow<Long> = app.downloadEngine.totalActiveSpeed
+    val speedTestState: StateFlow<NetworkSpeedTestState> = app.networkSpeedTester.state
     val wifiServerState: StateFlow<WifiServerState> = app.wifiWebServer.serverState
     val discoveredDevices: StateFlow<List<LanDevice>> = app.smbLanClient.discoveredDevices
     val isScanningLan: StateFlow<Boolean> = app.smbLanClient.isScanning
@@ -87,10 +109,110 @@ class VenushanViewModel(application: Application) : AndroidViewModel(application
     private val _peerSession = MutableStateFlow(PeerSessionState())
     val peerSession: StateFlow<PeerSessionState> = _peerSession.asStateFlow()
 
+    // Temporary in-memory browser session preserved while switching app screens; wiped on app close
+    private val initialBrowserTab = BrowserTabItem(title = "Google", url = BrowserTabItem.DEFAULT_BROWSER_URL)
+    private val _browserTabs = MutableStateFlow(listOf(initialBrowserTab))
+    val browserTabs: StateFlow<List<BrowserTabItem>> = _browserTabs.asStateFlow()
+
+    private val _activeBrowserTabId = MutableStateFlow(initialBrowserTab.id)
+    val activeBrowserTabId: StateFlow<String> = _activeBrowserTabId.asStateFlow()
+
+    val browserWebViews: MutableMap<String, WebView> = mutableMapOf()
+
     private var lastHandledClipboard: String? = null
 
     fun clearStatusBanner() {
         _statusBanner.value = null
+    }
+
+    // Network Speed Test controls
+    fun toggleSpeedTest() = app.networkSpeedTester.toggleStartStop()
+    fun refreshNetworkInfo() = app.networkSpeedTester.refreshNetworkInfo()
+
+    // Browser session controls (preserved across bottom-tab navigation, removed on app close)
+    fun setActiveBrowserTab(tabId: String) {
+        _activeBrowserTabId.value = tabId
+        clearBrowserDetectedMedia()
+    }
+
+    fun updateBrowserTab(tabId: String, transform: (BrowserTabItem) -> BrowserTabItem) {
+        _browserTabs.value = _browserTabs.value.map { tab ->
+            if (tab.id == tabId) transform(tab) else tab
+        }
+    }
+
+    fun openNewBrowserTab(initialUrl: String = BrowserTabItem.DEFAULT_BROWSER_URL): BrowserTabItem {
+        val label = Uri.parse(initialUrl).host?.removePrefix("www.") ?: "Google"
+        val newTab = BrowserTabItem(
+            title = if (initialUrl == BrowserTabItem.DEFAULT_BROWSER_URL) "Google" else label.take(20),
+            url = initialUrl
+        )
+        _browserTabs.value = _browserTabs.value + newTab
+        _activeBrowserTabId.value = newTab.id
+        clearBrowserDetectedMedia()
+        return newTab
+    }
+
+    fun closeBrowserTab(tabId: String) {
+        destroySingleWebView(browserWebViews.remove(tabId))
+        val current = _browserTabs.value
+        if (current.size <= 1) {
+            val fresh = BrowserTabItem(title = "Google", url = BrowserTabItem.DEFAULT_BROWSER_URL)
+            _browserTabs.value = listOf(fresh)
+            _activeBrowserTabId.value = fresh.id
+            clearBrowserDetectedMedia()
+            return
+        }
+        val idx = current.indexOfFirst { it.id == tabId }
+        if (idx >= 0) {
+            val remaining = current.toMutableList().apply { removeAt(idx) }
+            _browserTabs.value = remaining
+            if (_activeBrowserTabId.value == tabId) {
+                _activeBrowserTabId.value = remaining[idx.coerceAtMost(remaining.lastIndex)].id
+                clearBrowserDetectedMedia()
+            }
+        }
+    }
+
+    fun detachAllWebViewsFromParents() {
+        browserWebViews.values.forEach { wv ->
+            runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
+        }
+    }
+
+    fun destroySingleWebView(webView: WebView?) {
+        if (webView == null) return
+        runCatching {
+            webView.stopLoading()
+            webView.removeJavascriptInterface("VenushanBridge")
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.clearHistory()
+            webView.clearFormData()
+            webView.clearCache(true)
+            webView.destroy()
+        }
+    }
+
+    fun clearBrowserSessionAndCacheOnClose() {
+        browserWebViews.values.toList().forEach { wv -> destroySingleWebView(wv) }
+        browserWebViews.clear()
+        runCatching {
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
+        }
+        runCatching {
+            WebStorage.getInstance().deleteAllData()
+        }
+        val fresh = BrowserTabItem(title = "Google", url = BrowserTabItem.DEFAULT_BROWSER_URL)
+        _browserTabs.value = listOf(fresh)
+        _activeBrowserTabId.value = fresh.id
+        clearBrowserDetectedMedia()
+    }
+
+    override fun onCleared() {
+        app.networkSpeedTester.stopSpeedTest()
+        clearBrowserSessionAndCacheOnClose()
+        super.onCleared()
     }
 
     fun inspectUrlForPrompt(rawUrl: String) {
@@ -112,9 +234,21 @@ class VenushanViewModel(application: Application) : AndroidViewModel(application
         _probeState.value = ProbeUiState.Idle
     }
 
-    fun confirmAndStartDownload(url: String, customFileName: String? = null, segments: Int? = null) {
+    fun confirmAndStartDownload(
+        url: String,
+        customFileName: String? = null,
+        segments: Int? = null,
+        customUserAgent: String = "",
+        customReferer: String = ""
+    ) {
         viewModelScope.launch {
-            app.downloadEngine.enqueueDownload(url, customFileName, segments)
+            app.downloadEngine.enqueueDownload(
+                rawUrl = url,
+                preferredFileName = customFileName,
+                segmentOverride = segments,
+                customUserAgent = customUserAgent,
+                customReferer = customReferer
+            )
             _probeState.value = ProbeUiState.Idle
             _statusBanner.value = "Download started with high-speed multi-segment engine"
         }
@@ -180,7 +314,7 @@ class VenushanViewModel(application: Application) : AndroidViewModel(application
                 if (conv.outputFile.isFile) {
                     val mime = app.probeExtractor.guessMimeFromName(conv.outputFile.name)
                     val newEntity = DownloadEntity(
-                        id = java.util.UUID.randomUUID().toString(),
+                        id = UUID.randomUUID().toString(),
                         url = "local://converted/${entity.id}",
                         fileName = conv.outputFile.name,
                         mimeType = mime,
@@ -248,7 +382,7 @@ class VenushanViewModel(application: Application) : AndroidViewModel(application
                     val mime = resolver.getType(uri) ?: app.probeExtractor.guessMimeFromName(name)
                     app.database.downloadDao().upsert(
                         DownloadEntity(
-                            id = java.util.UUID.randomUUID().toString(),
+                            id = UUID.randomUUID().toString(),
                             url = "local://picked/$name",
                             fileName = name,
                             mimeType = mime,
@@ -331,7 +465,7 @@ class VenushanViewModel(application: Application) : AndroidViewModel(application
                 val mime = app.probeExtractor.guessMimeFromName(saved.name)
                 app.database.downloadDao().upsert(
                     DownloadEntity(
-                        id = java.util.UUID.randomUUID().toString(),
+                        id = UUID.randomUUID().toString(),
                         url = "wifi://${sess.peerIp}/${saved.name}",
                         fileName = saved.name,
                         mimeType = mime,

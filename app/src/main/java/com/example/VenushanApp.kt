@@ -5,6 +5,7 @@ import android.os.Environment
 import com.example.data.db.AppDatabase
 import com.example.data.prefs.SettingsRepository
 import com.example.engine.MediaConverterEngine
+import com.example.engine.NetworkSpeedTester
 import com.example.engine.SegmentedDownloadEngine
 import com.example.engine.UrlProbeAndExtractor
 import com.example.network.LocalWifiWebServer
@@ -28,6 +29,8 @@ class VenushanApp : Application() {
         private set
     lateinit var downloadEngine: SegmentedDownloadEngine
         private set
+    lateinit var networkSpeedTester: NetworkSpeedTester
+        private set
     lateinit var converterEngine: MediaConverterEngine
         private set
     lateinit var wifiWebServer: LocalWifiWebServer
@@ -37,6 +40,9 @@ class VenushanApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Ensure any leftover temporary browser cache/cookies from a prior closed session are wiped on cold start
+        wipeStaleBrowserStorageOnLaunch()
+
         DownloadForegroundService.ensureChannels(this)
 
         database = AppDatabase.getInstance(this)
@@ -47,6 +53,7 @@ class VenushanApp : Application() {
             downloadDao = database.downloadDao(),
             probeExtractor = probeExtractor
         )
+        networkSpeedTester = NetworkSpeedTester(this)
         converterEngine = MediaConverterEngine()
 
         val receiveDir = File(
@@ -66,6 +73,13 @@ class VenushanApp : Application() {
             settingsRepository.settingsFlow.collectLatest { settings ->
                 downloadEngine.updateSettings(settings)
             }
+        }
+    }
+
+    private fun wipeStaleBrowserStorageOnLaunch() {
+        runCatching {
+            File(cacheDir, "WebView").deleteRecursively()
+            File(filesDir.parentFile, "app_webview").deleteRecursively()
         }
     }
 }

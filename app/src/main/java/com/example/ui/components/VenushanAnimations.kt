@@ -1,12 +1,14 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -36,6 +38,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +64,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -66,13 +74,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.DownloadEntity
 import com.example.data.model.FormatUtils
+import com.example.engine.NetworkSpeedTestState
 import com.example.network.QrMatrixGenerator
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.CyberViolet
+import com.example.ui.theme.JetBrainsMonoFont
 import com.example.ui.theme.NeonEmerald
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.ln
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Kinetic app-opening splash animation featuring the creator name "VENUSHAN"
@@ -456,3 +470,258 @@ fun QrCodeCanvas(
         }
     }
 }
+
+/**
+ * Compact animated network speed odometer card shown below the Downloads header.
+ * Detects connected network/server and runs continuous speed tests with Start/Stop control.
+ */
+@Composable
+fun CompactSpeedOdometerCard(
+    state: NetworkSpeedTestState,
+    onToggleStartStop: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    // Non-linear scale so both 1–10 Mbps and 50–200 Mbps fill the odometer expressively
+    val targetRatio = if (state.currentMbps <= 0.01f) 0f else {
+        (ln(1.0 + state.currentMbps.toDouble()) / ln(1.0 + 180.0)).toFloat().coerceIn(0.03f, 1f)
+    }
+
+    val animatedRatio by animateFloatAsState(
+        targetValue = targetRatio,
+        animationSpec = spring(
+            dampingRatio = 0.68f,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "odometer_needle"
+    )
+
+    val animatedSpeed by animateFloatAsState(
+        targetValue = state.currentMbps,
+        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        label = "odometer_digits"
+    )
+
+    val infinite = rememberInfiniteTransition(label = "odometer_pulse")
+    val sweepShimmer by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
+        label = "sweep_shimmer"
+    )
+
+    val buttonContainer by animateColorAsState(
+        targetValue = if (state.isRunning) MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+        else MaterialTheme.colorScheme.primaryContainer,
+        label = "speed_btn_bg"
+    )
+    val buttonContent by animateColorAsState(
+        targetValue = if (state.isRunning) MaterialTheme.colorScheme.error
+        else MaterialTheme.colorScheme.primary,
+        label = "speed_btn_fg"
+    )
+
+    val trackColor = MaterialTheme.colorScheme.surfaceVariant
+    val needleGlowColor = if (state.isRunning) NeonEmerald else CyberCyan
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = modifier
+            .fillMaxWidth()
+            .border(
+                1.dp,
+                if (state.isRunning) NeonEmerald.copy(alpha = 0.55f)
+                else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                RoundedCornerShape(18.dp)
+            )
+            .testTag("speed_odometer_card")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            // Compact Animated Odometer Gauge
+            Box(
+                contentAlignment = Alignment.BottomCenter,
+                modifier = Modifier.size(width = 86.dp, height = 68.dp)
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val startAngle = 145f
+                    val totalSweep = 250f
+                    val strokeW = 6.dp.toPx()
+                    val pad = strokeW / 2f + 3.dp.toPx()
+                    val diameter = (size.minDimension - pad * 2f).coerceAtLeast(10f)
+                    val arcTopLeft = Offset((size.width - diameter) / 2f, 4.dp.toPx())
+                    val arcSize = Size(diameter, diameter)
+                    val center = Offset(arcTopLeft.x + diameter / 2f, arcTopLeft.y + diameter / 2f)
+                    val radius = diameter / 2f
+
+                    // Outer ambient sweep when running
+                    if (state.isRunning) {
+                        drawArc(
+                            color = NeonEmerald.copy(alpha = 0.30f),
+                            startAngle = startAngle + sweepShimmer * (totalSweep - 45f),
+                            sweepAngle = 45f,
+                            useCenter = false,
+                            topLeft = Offset(arcTopLeft.x - 4.dp.toPx(), arcTopLeft.y - 4.dp.toPx()),
+                            size = Size(diameter + 8.dp.toPx(), diameter + 8.dp.toPx()),
+                            style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+
+                    // Background arc
+                    drawArc(
+                        color = trackColor,
+                        startAngle = startAngle,
+                        sweepAngle = totalSweep,
+                        useCenter = false,
+                        topLeft = arcTopLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                    )
+
+                    // Active colored speed arc
+                    val activeSweep = (totalSweep * animatedRatio).coerceAtLeast(if (state.isRunning) 8f else 0f)
+                    if (activeSweep > 0f) {
+                        drawArc(
+                            brush = Brush.sweepGradient(
+                                listOf(CyberCyan, NeonEmerald, CyberViolet, CyberCyan)
+                            ),
+                            startAngle = startAngle,
+                            sweepAngle = activeSweep,
+                            useCenter = false,
+                            topLeft = arcTopLeft,
+                            size = arcSize,
+                            style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                        )
+                    }
+
+                    // Calibrated odometer ticks
+                    val tickCount = 10
+                    for (i in 0..tickCount) {
+                        val frac = i / tickCount.toFloat()
+                        val deg = startAngle + frac * totalSweep
+                        val rad = deg * (PI / 180.0)
+                        val innerR = radius - 10.dp.toPx()
+                        val outerR = radius - 6.dp.toPx()
+                        drawLine(
+                            color = if (frac <= animatedRatio) needleGlowColor else trackColor.copy(alpha = 0.9f),
+                            start = Offset(
+                                center.x + (cos(rad) * innerR).toFloat(),
+                                center.y + (sin(rad) * innerR).toFloat()
+                            ),
+                            end = Offset(
+                                center.x + (cos(rad) * outerR).toFloat(),
+                                center.y + (sin(rad) * outerR).toFloat()
+                            ),
+                            strokeWidth = if (i % 2 == 0) 2.dp.toPx() else 1.2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+
+                    // Animated needle
+                    val needleDeg = startAngle + animatedRatio * totalSweep
+                    val needleRad = needleDeg * (PI / 180.0)
+                    val needleLen = radius - 9.dp.toPx()
+                    val tip = Offset(
+                        center.x + (cos(needleRad) * needleLen).toFloat(),
+                        center.y + (sin(needleRad) * needleLen).toFloat()
+                    )
+                    drawLine(
+                        color = needleGlowColor,
+                        start = center,
+                        end = tip,
+                        strokeWidth = 2.6.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    drawCircle(color = needleGlowColor, radius = 4.dp.toPx(), center = center)
+                    drawCircle(color = Color.White, radius = 1.8.dp.toPx(), center = center)
+                }
+
+                // Mini digital odometer pill
+                Text(
+                    text = String.format("%.1f", animatedSpeed),
+                    fontFamily = JetBrainsMonoFont,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    color = if (state.isRunning) NeonEmerald else MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            Spacer(modifier = Modifier.width(10.dp))
+
+            // Network & Connected Server Details
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Wifi,
+                        contentDescription = null,
+                        tint = if (state.isRunning) NeonEmerald else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "${state.networkType} • ${if (state.pingMs > 0) "${state.pingMs}ms" else state.statusLabel}",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = if (state.isRunning) NeonEmerald else MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Text(
+                    text = "Server: ${state.detectedServer}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Text(
+                    text = if (state.isRunning) {
+                        "${String.format("%.1f", animatedSpeed)} Mbps • Peak ${String.format("%.1f", state.peakMbps)}"
+                    } else if (state.peakMbps > 0f) {
+                        "Stopped • Last Peak ${String.format("%.1f", state.peakMbps)} Mbps"
+                    } else {
+                        "0.0 Mbps • Tap Start for live test"
+                    },
+                    fontFamily = JetBrainsMonoFont,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            // Start / Stop Continuous Speed Test Button
+            FilledTonalButton(
+                onClick = onToggleStartStop,
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = buttonContainer,
+                    contentColor = buttonContent
+                ),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .height(44.dp)
+                    .testTag("speed_test_toggle_button")
+            ) {
+                Icon(
+                    imageVector = if (state.isRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                    contentDescription = if (state.isRunning) "Stop speed test" else "Start speed test",
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = if (state.isRunning) "Stop" else "Start",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                )
+            }
+        }
+    }
+}
+

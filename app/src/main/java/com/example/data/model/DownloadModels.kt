@@ -45,7 +45,9 @@ data class DownloadEntity(
     val sourcePlatform: String = "Direct URL",
     val errorMessage: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
-    val completedAt: Long? = null
+    val completedAt: Long? = null,
+    val customUserAgent: String = "",
+    val customReferer: String = ""
 ) {
     val progressFraction: Float
         get() = if (totalBytes > 0L) {
@@ -82,7 +84,9 @@ data class ProbedMediaInfo(
     val contentLength: Long,
     val supportsRanges: Boolean,
     val sourcePlatform: String,
-    val extractedAlternatives: List<DetectedMediaCandidate> = emptyList()
+    val extractedAlternatives: List<DetectedMediaCandidate> = emptyList(),
+    val customUserAgent: String = "",
+    val customReferer: String = ""
 )
 
 data class DetectedMediaCandidate(
@@ -90,7 +94,9 @@ data class DetectedMediaCandidate(
     val title: String,
     val mimeType: String,
     val qualityLabel: String = "HD",
-    val estimatedBytes: Long = -1L
+    val estimatedBytes: Long = -1L,
+    val customUserAgent: String = "",
+    val customReferer: String = ""
 )
 
 enum class ConversionFormat(val label: String, val extension: String, val mimeType: String) {

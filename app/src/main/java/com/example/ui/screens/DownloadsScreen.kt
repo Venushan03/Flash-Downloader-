@@ -67,16 +67,20 @@ import com.example.R
 import com.example.data.model.DownloadEntity
 import com.example.data.model.DownloadStatus
 import com.example.data.model.FormatUtils
+import com.example.engine.NetworkSpeedTestState
 import com.example.ui.ProbeUiState
+import com.example.ui.components.CompactSpeedOdometerCard
 import com.example.ui.components.SegmentedProgressVisualizer
 
 @Composable
 fun DownloadsScreen(
     downloads: List<DownloadEntity>,
     totalSpeed: Long,
+    speedTestState: NetworkSpeedTestState,
     turboEnabled: Boolean,
     maxSegments: Int,
     probeState: ProbeUiState,
+    onToggleSpeedTest: () -> Unit,
     onInspectUrl: (String) -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
@@ -106,9 +110,17 @@ fun DownloadsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Compact Network Server Detection & Animated Speed Test Odometer below header
+            item {
+                CompactSpeedOdometerCard(
+                    state = speedTestState,
+                    onToggleStartStop = onToggleSpeedTest
+                )
+            }
+
             // Hero Speed & URL Capture Card
             item {
                 Card(

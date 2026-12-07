@@ -67,4 +67,24 @@ class VenushanCoreTest {
         assertEquals(MediaCategory.AUDIO, FormatUtils.categorize("track.m4a", "audio/mp4"))
         assertEquals(MediaCategory.ARCHIVE, FormatUtils.categorize("bundle.zip", "application/zip"))
     }
+
+    @Test
+    fun youtubeIdAndFacebookExtractor_workAcrossUrlFormats() {
+        val extractor = UrlProbeAndExtractor()
+        assertEquals("dQw4w9WgXcQ", extractor.extractYoutubeVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=5s"))
+        assertEquals("dQw4w9WgXcQ", extractor.extractYoutubeVideoId("https://youtu.be/dQw4w9WgXcQ"))
+        assertEquals("dQw4w9WgXcQ", extractor.extractYoutubeVideoId("https://youtube.com/shorts/dQw4w9WgXcQ?feature=share"))
+        assertEquals("YouTube", extractor.detectPlatform("https://m.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertEquals("Facebook", extractor.detectPlatform("https://fb.watch/abc123/"))
+        assertEquals("TikTok", extractor.detectPlatform("https://vm.tiktok.com/ZM8xyz/"))
+
+        val fbHtml = """
+            <html><head><meta property="og:title" content="Demo FB Reel" /></head>
+            <body><script>{"browser_native_hd_url":"https:\/\/video.xx.fbcdn.net\/hd_clip.mp4?token=1\u0026a=2","browser_native_sd_url":"https:\/\/video.xx.fbcdn.net\/sd_clip.mp4"}</script></body></html>
+        """.trimIndent()
+        val fbCandidates = extractor.extractFacebookFromHtml(fbHtml, "https://www.facebook.com/reel/123")
+        assertTrue(fbCandidates.isNotEmpty())
+        assertEquals("https://video.xx.fbcdn.net/hd_clip.mp4?token=1&a=2", fbCandidates.first().url)
+        assertEquals("HD Video (MP4)", fbCandidates.first().qualityLabel)
+    }
 }

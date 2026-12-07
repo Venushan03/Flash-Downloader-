@@ -50,6 +50,7 @@ class SegmentedDownloadEngine(
     private val activeJobs = ConcurrentHashMap<String, Job>()
 
     private val client = OkHttpClient.Builder()
+        .cookieJar(probeExtractor.cookieJar)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -91,7 +92,9 @@ class SegmentedDownloadEngine(
     suspend fun enqueueDownload(
         rawUrl: String,
         preferredFileName: String? = null,
-        segmentOverride: Int? = null
+        segmentOverride: Int? = null,
+        customUserAgent: String = "",
+        customReferer: String = ""
     ): String {
         val id = UUID.randomUUID().toString()
         val settings = currentSettings
@@ -108,7 +111,9 @@ class SegmentedDownloadEngine(
             downloadedBytes = 0L,
             status = DownloadStatus.PROBING,
             segmentCount = initialSegments,
-            sourcePlatform = probeExtractor.detectPlatform(rawUrl)
+            sourcePlatform = probeExtractor.detectPlatform(rawUrl),
+            customUserAgent = customUserAgent,
+            customReferer = customReferer
         )
         downloadDao.upsert(placeholder)
         DownloadForegroundService.startOrUpdate(context)
@@ -226,7 +231,12 @@ class SegmentedDownloadEngine(
             } else {
                 1
             }
-            val safeFileName = ensureUniqueFileName(probed.category, probed.fileName)
+            val desiredName = if (entity.fileName != "Probing media..." && entity.fileName.contains(".")) {
+                entity.fileName
+            } else {
+                probed.fileName
+            }
+            val safeFileName = ensureUniqueFileName(probed.category, desiredName)
             entity = entity.copy(
                 url = probed.resolvedUrl,
                 fileName = safeFileName,
@@ -237,7 +247,9 @@ class SegmentedDownloadEngine(
                 segmentCount = resolvedSegs,
                 sourcePlatform = probed.sourcePlatform,
                 status = DownloadStatus.DOWNLOADING,
-                errorMessage = null
+                errorMessage = null,
+                customUserAgent = entity.customUserAgent.ifBlank { probed.customUserAgent },
+                customReferer = entity.customReferer.ifBlank { probed.customReferer }
             )
             downloadDao.upsert(entity)
         } else {
@@ -248,7 +260,18 @@ class SegmentedDownloadEngine(
         val targetFile = File(getCategoryDir(entity.category), entity.fileName)
 
         if (entity.supportsRanges && entity.totalBytes > 512 * 1024L && entity.segmentCount > 1) {
-            downloadSegmented(entity, targetFile)
+            try {
+                downloadSegmented(entity, targetFile)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Fallback to single stream if CDN rejects parallel range requests (e.g. YouTube/TikTok signed tokens)
+                getPartsDir(entity.id).deleteRecursively()
+                downloadSingleStream(
+                    entity.copy(segmentCount = 1, supportsRanges = false),
+                    targetFile
+                )
+            }
         } else {
             downloadSingleStream(entity, targetFile)
         }
@@ -326,11 +349,17 @@ class SegmentedDownloadEngine(
                     }
 
                     val requestStart = rangeStart + existing
-                    val req = Request.Builder()
+                    val ua = entity.customUserAgent.ifBlank {
+                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                    }
+                    val reqBuilder = Request.Builder()
                         .url(entity.url)
                         .header("Range", "bytes=$requestStart-$rangeEnd")
-                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) VenushanDownloader/2.0")
-                        .build()
+                        .header("User-Agent", ua)
+                    if (entity.customReferer.isNotBlank()) {
+                        reqBuilder.header("Referer", entity.customReferer)
+                    }
+                    val req = reqBuilder.build()
 
                     client.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful && resp.code != 206) {
@@ -391,9 +420,15 @@ class SegmentedDownloadEngine(
 
     private suspend fun downloadSingleStream(entity: DownloadEntity, targetFile: File) = coroutineScope {
         val existingBytes = if (entity.supportsRanges && targetFile.exists()) targetFile.length() else 0L
+        val ua = entity.customUserAgent.ifBlank {
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        }
         val reqBuilder = Request.Builder()
             .url(entity.url)
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) VenushanDownloader/2.0")
+            .header("User-Agent", ua)
+        if (entity.customReferer.isNotBlank()) {
+            reqBuilder.header("Referer", entity.customReferer)
+        }
         if (existingBytes > 0L && entity.supportsRanges) {
             reqBuilder.header("Range", "bytes=$existingBytes-")
         }
@@ -401,6 +436,12 @@ class SegmentedDownloadEngine(
         client.newCall(reqBuilder.build()).execute().use { resp ->
             if (!resp.isSuccessful && resp.code != 206) {
                 throw IllegalStateException("Server returned HTTP ${resp.code}")
+            }
+            val respMime = resp.header("Content-Type")?.substringBefore(';')?.trim().orEmpty()
+            if (respMime.contains("text/html", ignoreCase = true) &&
+                (entity.category == MediaCategory.VIDEO || entity.category == MediaCategory.AUDIO)
+            ) {
+                throw IllegalStateException("Server returned web page instead of media stream")
             }
             val body = resp.body ?: throw IllegalStateException("Empty body")
             val total = if (entity.totalBytes > 0L) entity.totalBytes else {

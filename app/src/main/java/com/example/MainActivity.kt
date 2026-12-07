@@ -136,10 +136,18 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
+            viewModel.refreshNetworkInfo()
             val cm = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
             val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
             viewModel.onClipboardTextChecked(clipText)
         }
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            viewModel.clearBrowserSessionAndCacheOnClose()
+        }
+        super.onDestroy()
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
@@ -167,6 +175,7 @@ fun VenushanRootApp(viewModel: VenushanViewModel) {
     val transferLogs by viewModel.transferLogs.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val totalSpeed by viewModel.totalActiveSpeed.collectAsStateWithLifecycle()
+    val speedTestState by viewModel.speedTestState.collectAsStateWithLifecycle()
     val probeState by viewModel.probeState.collectAsStateWithLifecycle()
     val clipboardUrl by viewModel.clipboardDetectedUrl.collectAsStateWithLifecycle()
     val browserMedia by viewModel.browserDetectedMedia.collectAsStateWithLifecycle()
@@ -247,28 +256,30 @@ fun VenushanRootApp(viewModel: VenushanViewModel) {
                 contentWindowInsets = WindowInsets.safeDrawing,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
-                    CenterAlignedTopAppBar(
-                        title = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Bolt,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "VENUSHAN DOWNLOADER",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        },
-                        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.background
+                    if (currentRoute != VenushanRoutes.ROUTE_BROWSER) {
+                        CenterAlignedTopAppBar(
+                            title = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Bolt,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "VENUSHAN DOWNLOADER",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            },
+                            colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                                containerColor = MaterialTheme.colorScheme.background
+                            )
                         )
-                    )
+                    }
                 },
                 bottomBar = {
                     if (!useRail) {
@@ -327,9 +338,11 @@ fun VenushanRootApp(viewModel: VenushanViewModel) {
                                 DownloadsScreen(
                                     downloads = downloads,
                                     totalSpeed = totalSpeed,
+                                    speedTestState = speedTestState,
                                     turboEnabled = settings.turboMode,
                                     maxSegments = settings.maxSegments,
                                     probeState = probeState,
+                                    onToggleSpeedTest = viewModel::toggleSpeedTest,
                                     onInspectUrl = viewModel::inspectUrlForPrompt,
                                     onPause = viewModel::pauseDownload,
                                     onResume = viewModel::resumeDownload,
@@ -346,9 +359,11 @@ fun VenushanRootApp(viewModel: VenushanViewModel) {
 
                             composable(VenushanRoutes.ROUTE_BROWSER) {
                                 BrowserScreen(
+                                    viewModel = viewModel,
                                     detectedMedia = browserMedia,
                                     onMediaDetected = viewModel::reportBrowserDetectedMedia,
                                     onClearDetectedMedia = viewModel::clearBrowserDetectedMedia,
+                                    onInspectCurrentPage = viewModel::inspectUrlForPrompt,
                                     onDownloadCandidate = { url, name ->
                                         viewModel.confirmAndStartDownload(url, name)
                                         navigateSingleTop(VenushanRoutes.ROUTE_DOWNLOADS)
@@ -468,8 +483,15 @@ fun VenushanRootApp(viewModel: VenushanViewModel) {
         // Probed Media Confirmation Dialog (URL / Social / Browser Intent)
         when (val st = probeState) {
             is ProbeUiState.Ready -> {
-                var editedName by remember(st.info.fileName) { mutableStateOf(st.info.fileName) }
-                var selectedStreams by remember(settings.maxSegments) {
+                var selectedIdx by remember(st.info) { mutableIntStateOf(0) }
+                val activeCandidate = st.info.extractedAlternatives.getOrNull(selectedIdx)
+                var editedName by remember(st.info, selectedIdx) {
+                    mutableStateOf(activeCandidate?.title?.ifBlank { null } ?: st.info.fileName)
+                }
+                val resolvedTargetUrl = activeCandidate?.url ?: st.info.resolvedUrl
+                val resolvedUa = activeCandidate?.customUserAgent?.ifBlank { null } ?: st.info.customUserAgent
+                val resolvedRef = activeCandidate?.customReferer?.ifBlank { null } ?: st.info.customReferer
+                val selectedStreams by remember(settings.maxSegments, st.info) {
                     mutableIntStateOf(if (st.info.supportsRanges) settings.maxSegments else 1)
                 }
 
@@ -479,7 +501,7 @@ fun VenushanRootApp(viewModel: VenushanViewModel) {
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "Source: ${st.info.sourcePlatform} • ${FormatUtils.formatBytes(st.info.contentLength)}",
+                                text = "Source: ${st.info.sourcePlatform} • ${FormatUtils.formatBytes(activeCandidate?.estimatedBytes?.takeIf { it > 0L } ?: st.info.contentLength)}",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -498,9 +520,30 @@ fun VenushanRootApp(viewModel: VenushanViewModel) {
                             )
                             if (st.info.extractedAlternatives.isNotEmpty()) {
                                 Text(
-                                    text = "Extracted ${st.info.extractedAlternatives.size} media stream(s) from page",
-                                    style = MaterialTheme.typography.labelSmall
+                                    text = "Select Quality / Format (${st.info.extractedAlternatives.size}):",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
                                 )
+                                st.info.extractedAlternatives.take(5).forEachIndexed { idx, alt ->
+                                    val chosen = idx == selectedIdx
+                                    Surface(
+                                        onClick = { selectedIdx = idx },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (chosen) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "${if (chosen) "✓ " else ""}${alt.qualityLabel}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (chosen) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     },
@@ -508,9 +551,11 @@ fun VenushanRootApp(viewModel: VenushanViewModel) {
                         Button(
                             onClick = {
                                 viewModel.confirmAndStartDownload(
-                                    url = st.info.resolvedUrl,
+                                    url = resolvedTargetUrl,
                                     customFileName = editedName,
-                                    segments = selectedStreams
+                                    segments = selectedStreams,
+                                    customUserAgent = resolvedUa,
+                                    customReferer = resolvedRef
                                 )
                                 navigateSingleTop(VenushanRoutes.ROUTE_DOWNLOADS)
                             },
